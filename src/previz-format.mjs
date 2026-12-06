@@ -29,12 +29,17 @@ export function normalizeScene(raw={}){
     camera:normalizeTrack(raw.camera??{},['pos','look'],[40]),
     actors:(raw.actors??[]).map((a)=>({...normalizeTrack(a,['pos'],[2]),
       id:String(a.id??'actor'),
-      shape:String(a.shape??'poly'),
+      // A model: slug points at a per-asset three.js factory (previz/models/<slug>.model.js).
+      // When present the shape is ignored unless the author also wrote one explicitly.
+      shape:String(a.shape??(a.model!=null?'model':'poly')),
+      ...(a.model!=null?{model:String(a.model)}:{}),
       color:String(a.color??'#c8bfae'),
       scale:Number(a.scale)===a.scale?Number(a.scale):1,
       billboard:a.billboard!==false,
       ...(Array.isArray(a.poly)?{poly:a.poly.map((p)=>[Number(p[0])||0,Number(p[1])||0])}:{})})),
-    props:(raw.props??[]).map((p)=>({shape:String(p.shape??'box'),color:String(p.color??'#4a5568'),
+    props:(raw.props??[]).map((p)=>({shape:String(p.shape??(p.model!=null?'model':'box')),
+      ...(p.model!=null?{model:String(p.model)}:{}),
+      color:String(p.color??'#4a5568'),
       pos:readVec(p.pos,[0,0,0]),size:readVec(p.size,[1,1,1]),rot:Number(p.rot)===p.rot?Number(p.rot):0,
       ...(Array.isArray(p.poly)?{poly:p.poly.map((q)=>[Number(q[0])||0,Number(q[1])||0])}:{})})),
   };
@@ -100,7 +105,7 @@ export function sampleTrack(track,t,vectors,scalars){
 // generator reads exactly this, and the headless frame renderer asks for frame indices.
 export function sampleAt(scene,t){
   const camera=sampleTrack(scene.camera,t,['pos','look'],['fov']);
-  const actors=scene.actors.map((a)=>({id:a.id,shape:a.shape,color:a.color,scale:a.scale,billboard:a.billboard,poly:a.poly,...sampleTrack(a,t,['pos'],[])}));
+  const actors=scene.actors.map((a)=>({id:a.id,shape:a.shape,model:a.model,color:a.color,scale:a.scale,billboard:a.billboard,poly:a.poly,...sampleTrack(a,t,['pos'],[])}));
   return {t,camera,actors,props:scene.props};
 }
 export const frameTime=(scene,i)=>i/scene.fps;

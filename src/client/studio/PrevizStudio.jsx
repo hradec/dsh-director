@@ -19,15 +19,22 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
   const [status,setStatus]=useState('');
   const [refsText,setRefsText]=useState('');
   const [versions,setVersions]=useState([]);
+  const [modelList,setModelList]=useState([]);      // registry: previz/models/<slug>.model.js
+  const [modelsMap,setModelsMap]=useState({});      // factories embedded in the opened baked file
+  const [castAssets,setCastAssets]=useState([]);
   const [playblast,setPlayblast]=useState('');
   const [playing,setPlaying]=useState(false);
   const [t,setT]=useState(0);
   const canvasRef=useRef(null),stageRef=useRef(null);
 
   async function reload(){
-    const lib=await (await apiFetch('api/library')).json();
+    const [lib,pz,mm]=await Promise.all([
+      (await apiFetch('api/library')).json(),
+      (await apiFetch('api/previz')).json(),
+      (await apiFetch('api/previz/models')).json(),
+    ]);
     setShots((lib.shots??[]).slice().sort((a,b)=>String(a.id).localeCompare(String(b.id))));
-    setRows((await (await apiFetch('api/previz')).json()).previz??[]);
+    setRows(pz.previz??[]);setModelList(mm.models??[]);
   }
   useEffect(()=>{reload().catch((e)=>setStatus(String(e.message??e)));},[]);
 
@@ -39,10 +46,11 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
   },[shotId,Boolean(scene)]);
   useEffect(()=>{
     const stage=stageRef.current;if(!stage||!scene)return;
+    stage.setModels(modelsMap);
     stage.setScene(normalizeScene(scene));
     stage.resize(Number(scene.width)||1280,Number(scene.height)||720);
     stage.setT(t);
-  },[scene]);
+  },[scene,modelsMap]);
   useEffect(()=>{stageRef.current?.setT(t);},[t]);
   useEffect(()=>{
     if(!playing||!scene)return;
@@ -57,7 +65,7 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
     setShotId(id);setPlaying(false);setT(0);setPlayblast('');setStatus('');setRefsText('');
     try{
       const v=await (await apiFetch(`api/previz/scene?shot_id=${encodeURIComponent(id)}`)).json();
-      setScene(v.scene);setDraft(JSON.stringify(v.scene,null,2));
+      setScene(v.scene);setDraft(JSON.stringify(v.scene,null,2));setModelsMap(v.models??{});
       const row=rows.find((r)=>r.shot_id===id);
       if(row?.playblast)setPlayblast('/director-studio/api/file?path='+encodeURIComponent(row.playblast));
       loadRefs(id);
@@ -67,6 +75,7 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
     try{
       const set=await (await apiFetch(`api/previz/refs?shot_id=${encodeURIComponent(id)}`)).json();
       setRefsText(h3ReferenceText(set));setVersions(set.versions??[]);
+      setCastAssets([...new Set((set.pictures??[]).map((p)=>p.asset_id))]);
     }catch(e){setRefsText(String(e.message??e));setVersions([]);}
   }
   // Approving one playblast makes it THE shot previz: refs/Video 1 and the agent handoff follow it.
@@ -127,6 +136,15 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
     setStatus(`Registered: Footage ${v.footage?.path??''}${v.image?`, Images ${v.image.path}`:''}.`);
     reload();loadRefs(shotId);
   }
+  // Reusable per-asset 3D proxies: ask the agent to run the img2threejs convention for the
+  // cast assets that have no factory yet; it saves each via POST /api/previz/models.
+  function sendModelRequest(){
+    if(!sendDshRequest)return;
+    const norm=(v)=>String(v).trim().toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'');
+    const have=new Set(modelList.map((m)=>m.slug));
+    const wanted=[...new Set(castAssets.map(norm))].filter((slug)=>!have.has(slug));
+    sendDshRequest(`Build reusable previz 3D models (img2threejs convention, read skills/director/references/previz-asset-models.md in dsh-director) for shot ${shotId}'s cast assets with no factory yet: ${wanted.join(', ')||'(none)'} — use the assets' approved reference images, gate quality by baking a test previz and reading frames, and save each factory with POST /api/previz/models {slug, code}.`);
+  }
   function sendRefs(){
     if(!sendDshRequest||!refsText)return;
     sendDshRequest(`Shot ${shotId} — complete H3 reference set (cast assets + previz):\n${refsText}\nBuild the H3 prompt for this shot from these references: stage the Pictures, use the playblast mp4 as <Video 1> (cut and pacing structure, weak_reference) and the frame0 png as the input still for the hi-res H3 Image first frame. Previz timing wording to fold in is in the shot's previz notes.`);
@@ -146,11 +164,22 @@ export function PrevizStudio({boundShotId=null,sendDshRequest=null}={}){
         <button className="btn" onClick={saveDraft}>Save JSON</button>
         <button className="btn" onClick={render}>Render playblast mp4</button>
         <button className="btn" onClick={register}>Register in Footage</button>
+        {sendDshRequest&&castAssets.length?<button className="btn" onClick={sendModelRequest}>Build asset 3D models</button>:null}
         <input type="range" min="0" max={String(Math.max(1,Math.round((scene0?.duration_s??0)*(scene0?.fps??24))))} value={String(Math.round(t*(scene0?.fps??24)))} onChange={(e)=>{setPlaying(false);setT(Number(e.target.value)/(scene0?.fps??24));}} style={{flex:1,minWidth:140}}/>
         <span className="muted">{t.toFixed(2)}s</span>
       </>:null}
     </div>
     {status?<div className="muted" style={{fontSize:12}}>{status}</div>:null}
+    {scene0&&(scene0.actors.some((a)=>a.model)||scene0.props.some((p)=>p.model))?(function(){
+      const norm=(v)=>String(v).trim().toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'');
+      const used=[...new Set([...scene0.actors,...scene0.props].map((e)=>e.model).filter(Boolean))];
+      const missing=used.filter((m)=>!modelList.some((r)=>r.slug===norm(m)));
+      return <div style={{fontSize:12,display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
+        <span className="muted">scene models:</span>
+        {used.map((m)=><span key={m} className="badge" style={{background:missing.includes(m)?'#7a3030':'#2f6f3f',color:'#fff'}}>{m}</span>)}
+        {missing.length?<span className="muted">missing factory for: {missing.join(', ')} — rebake after saving them</span>:null}
+      </div>;
+    })():null}
     {!scene&&boundShotId?<div className="muted" style={{fontSize:12}}>No previz for this shot yet — “New from cast” seeds one from the assets you cast under References.</div>:null}
     {scene?<div style={{display:'flex',gap:12,flexWrap:'wrap',alignItems:'flex-start'}}>
       <canvas ref={canvasRef} style={{border:'1px solid #2c3546',maxWidth:'100%'}}/>

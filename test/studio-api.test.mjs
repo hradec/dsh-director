@@ -822,6 +822,34 @@ test('previz scene bake, read-back and register routes',async(t)=>{
   assert.equal(reread.scene.title,'x</script>y');
 });
 
+test('previz asset model factories: save, list, bake-embed (raw slug -> normalized file), seed preference, missing rejection',async t=>{
+  const {base,store,project}=await setup(t);
+  const code='function (THREE,spec){return {group:null};}';
+  const saved=await (await json(base,'/api/previz/models',{method:'POST',body:JSON.stringify({slug:'Nelare Dragon',code})})).json();
+  assert.equal(saved.slug,'nelare-dragon');assert.ok(saved.file.endsWith('nelare-dragon.model.js'));
+  assert.equal((await (await json(base,'/api/previz/models')).json()).models[0].slug,'nelare-dragon');
+  assert.equal((await (await json(base,'/api/previz/models/nelare-dragon')).json()).code,code);
+  assert.equal((await json(base,'/api/previz/models/nope')).status,404);
+  assert.equal((await json(base,'/api/previz/models',{method:'POST',body:JSON.stringify({slug:'x',code:'  '})})).status,400,'code required');
+  // Bake with a raw-case reference: registry lookup normalizes, embedded key stays as authored.
+  const scene={shot_id:'c100',duration_s:1,camera:{keys:[{t:0,pos:[0,1,5],look:[0,1,0]}]},actors:[{id:'nel',model:'Nelare Dragon'}]};
+  const baked=await (await json(base,'/api/previz/scene',{method:'POST',body:JSON.stringify({shot_id:'c100',scene})})).json();
+  assert.deepEqual(baked.models,['Nelare Dragon']);
+  const got=await (await json(base,'/api/previz/scene?shot_id=c100')).json();
+  assert.deepEqual(got.models,{'Nelare Dragon':code},'embedded factory map round-trips');
+  // Unknown slug: honest 400 naming it, no bake written.
+  const bad=await json(base,'/api/previz/scene',{method:'POST',body:JSON.stringify({shot_id:'c101',scene:{...scene,actors:[{id:'g',model:'ghost'}]}})});
+  assert.equal(bad.status,400);assert.match((await bad.json()).detail,/ghost/);
+  // Seed prefers a stored factory whose slug matches a casted asset id.
+  const shot=await store.saveShot(project.id,{title:'Flight',duration_s:4});
+  const actor=await store.saveAsset({kind:'actors',name:'Nelare',project_id:project.id,filename:'sheet.png',bytes:png});
+  await json(base,`/api/shots/${shot.id}/materials`,{method:'PUT',body:JSON.stringify({materials:[{role:'actor',asset_id:actor.id}]})});
+  await json(base,'/api/previz/models',{method:'POST',body:JSON.stringify({slug:actor.id,code})});
+  const seeded=await (await json(base,'/api/previz/seed',{method:'POST',body:JSON.stringify({shot_id:shot.id})})).json();
+  assert.equal(seeded.scene.actors[0].model,actor.id,'casted asset with a factory seeds a 3D model actor');
+  assert.equal(seeded.scene.actors[0].shape,'model');
+});
+
 test('shot casting: materials PUT assigns Picture indices; previz seed + refs yield the full H3 reference set',async t=>{
   const {base,store,project,root}=await setup(t);
   const shot=await store.saveShot(project.id,{title:'Flight',duration_s:5.5});

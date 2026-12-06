@@ -25,7 +25,9 @@ export function h3ReferenceText(set){
 // one box prop per scene/prop asset, camera defaults matching the shot duration. The agent (or human)
 // edits the JSON from here — the point is the ids already line up with the shot's asset list.
 const PALETTE=['#a04636','#c8bfae','#4a7fa0','#67a04a','#b58a3c','#8a5fa0'];
-export function seedScene(shot){
+// modelSlugs: slugs with a stored previz model (previz/models/<slug>.model.js) — a casted
+// asset that has one seeds as a real 3D model instead of a kit silhouette.
+export function seedScene(shot,modelSlugs=new Set()){
   const duration_s=Number(shot.duration_s)||6;
   const refs=Array.isArray(shot.refs)?shot.refs:[];
   const actors=[],seenActor=new Set();
@@ -33,7 +35,8 @@ export function seedScene(shot){
     if(ref.role!=='actor'&&ref.role!=='costume')continue;
     if(seenActor.has(ref.asset_id))continue;
     seenActor.add(ref.asset_id);
-    actors.push({id:seedId(ref.asset_id),shape:'biped',color:PALETTE[(actors.length%PALETTE.length)],scale:1.8,keys:[{t:0,pos:[actors.length*1.6-seenActor.size*0.8,0,0]}]});
+    const slug=seedId(ref.asset_id);
+    actors.push({id:slug,...(modelSlugs.has(slug)?{model:slug,billboard:false}:{shape:'biped'}),color:PALETTE[(actors.length%PALETTE.length)],scale:1.8,keys:[{t:0,pos:[actors.length*1.6-seenActor.size*0.8,0,0]}]});
   }
   if(!actors.length)actors.push({id:'actor',shape:'biped',color:PALETTE[0],scale:1.8,keys:[{t:0,pos:[0,0,0]}]});
   const props=[],seenProp=new Set();
@@ -41,7 +44,8 @@ export function seedScene(shot){
     if(ref.role!=='prop'&&ref.role!=='scene')continue;
     if(seenProp.has(ref.asset_id))continue;
     seenProp.add(ref.asset_id);
-    props.push({id:seedId(ref.asset_id),shape:'box',color:'#39485e',size:[1.5,1.5,1.5],pos:[3+props.length*2,0.75,-2]});
+    const slug=seedId(ref.asset_id);
+    props.push({id:slug,...(modelSlugs.has(slug)?{model:slug}:{shape:'box'}),color:'#39485e',size:[1.5,1.5,1.5],pos:[3+props.length*2,0.75,-2]});
   }
   return {shot_id:shot.id??'',title:shot.title??'',duration_s,fps:24,width:1280,height:720,
     camera:{fov:40,keys:[{t:0,pos:[0,1.6,6],look:[0,1,0]},{t:duration_s,pos:[-2,1.4,4.5],look:[0,1,0]}]},

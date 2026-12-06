@@ -35,3 +35,13 @@ test('seedScene: cast drives the starter actors and props, deduped per asset',()
   assert.deepEqual(seedScene({id:'x'}).actors.map((a)=>a.id),['actor'],'uncast shot still gets one placeholder');
   assert.deepEqual(seedScene({id:'y',refs:[{role:'actor',asset_id:'Ast_42 X',picture_index:1}]}).actors[0].id,'ast_42-x','ids stay previz-safe');
 });
+
+test('seedScene prefers stored model factories for cast assets',()=>{
+  const shot={id:'c1',duration_s:3,refs:[
+    {role:'actor',asset_id:'nelare',picture_index:1},
+    {role:'prop',asset_id:'spear',picture_index:2},
+  ]};
+  const s=seedScene(shot,new Set(['nelare']));
+  assert.equal(s.actors[0].model,'nelare');assert.equal(s.actors[0].billboard,false);assert.ok(!('shape' in s.actors[0]));
+  assert.equal(s.props[0].shape,'box');assert.ok(!s.props[0].model,'spear has no factory: box as before');
+});

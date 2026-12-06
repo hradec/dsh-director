@@ -9,6 +9,16 @@ import {partsFor,partAngle} from '../../previz-shapes.mjs';
 
 const DEG=Math.PI/180;
 
+// Model factory contract (see skills/director/references/previz-asset-models.md):
+// the stored source is a plain function EXPRESSION — function(THREE, spec){...} — returning
+// {group, animate?}. The player keeps owning world position/yaw/scale/flip; animate(actor,t)
+// only moves the factory's own internal parts. img2threejs conventions adapt to this shape.
+function compileModel(source){
+  // ponytail: agent-authored trusted code, same trust level as a ComfyUI workflow graph;
+  // upgrade path is an iframe sandbox if untrusted models ever enter the pipeline.
+  return new Function(`return (${source})`)();
+}
+
 // Build one actor's part meshes (unit space). Static geometry: per-frame work is only
 // group transforms + hinge rotations, so scrubbing thousands of frames stays cheap.
 function buildActor(actor){
@@ -49,22 +59,56 @@ export function createStage(canvas){
   const world=new THREE.Scene();
   const camera=new THREE.PerspectiveCamera(40,16/9,.01,2000);
   let actorsById=new Map(),props3d=[],grid=null,ground=null,scene=null;
+  // slug -> compiled factory, filled by setModels({slug: source}) before setScene.
+  let modelSources={},modelFactories=new Map(),missingModels=new Set();
+
+  function setModels(map){modelSources=map??{};modelFactories=new Map();missingModels=new Set();}
+  function factoryFor(slug){
+    if(!modelFactories.has(slug)){
+      const src=modelSources[slug];
+      modelFactories.set(slug,src?compileModel(src):null);
+      if(!src)missingModels.add(slug);
+    }
+    return modelFactories.get(slug);
+  }
+  // Model actors/props: factory group instead of kit parts. Missing factory → honest console
+  // warning + biped fallback so the scene never goes blank (the panel shows the missing badge).
+  function buildModel(entry,kind){
+    const factory=entry.model?factoryFor(entry.model):null;
+    if(!factory){console.warn(`previz: no model factory for '${entry.model}' (${kind} ${entry.id??entry.shape})`);return null;}
+    const built=factory(THREE,entry);
+    if(!built?.group){console.warn(`previz: model '${entry.model}' returned no group`);return null;}
+    return built;
+  }
 
   function rebuild(){
     if(grid){world.remove(grid);grid=null;}
     if(ground){world.remove(ground);ground=null;}
-    for(const {group} of actorsById.values())world.remove(group);
-    for(const mesh of props3d)world.remove(mesh);
+    for(const built of actorsById.values())world.remove(built.group);
+    for(const built of props3d)world.remove(built.group??built);
     props3d=[];
     actorsById=new Map();
+    missingModels=new Set();
     if(!scene)return;
     world.background=new THREE.Color(scene.palette.sky);
     ground=new THREE.Mesh(new THREE.PlaneGeometry(1000,1000),new THREE.MeshBasicMaterial({color:new THREE.Color(scene.palette.ground)}));
     ground.rotation.x=-Math.PI/2;world.add(ground);
     grid=new THREE.GridHelper(200,200,scene.palette.grid,scene.palette.grid);
     grid.position.y=.002;grid.material.transparent=true;grid.material.opacity=.35;world.add(grid);
-    for(const actor of scene.actors){const built=buildActor(actor);actorsById.set(actor.id,built);world.add(built.group);}
-    for(const prop of scene.props){const mesh=buildProp(prop);props3d.push(mesh);world.add(mesh);}
+    for(const actor of scene.actors){
+      const built=(actor.model?buildModel(actor,'actor'):null)??buildActor(actor);
+      actorsById.set(actor.id,built);world.add(built.group);
+    }
+    for(const prop of scene.props){
+      const built=prop.model?buildModel(prop,'prop'):null;
+      if(built){
+        // Prop model: same base-center placement as the box path; static, no keyframes.
+        built.group.position.set(prop.pos[0],prop.pos[1],prop.pos[2]);
+        built.group.rotation.y=prop.rot*DEG;
+        props3d.push(built);world.add(built.group);continue;
+      }
+      const mesh=buildProp(prop);props3d.push(mesh);world.add(mesh);
+    }
   }
 
   function buildProp(prop){
@@ -100,7 +144,8 @@ export function createStage(canvas){
         :(actor.rot??0)*DEG;
       built.group.rotation.y=yaw;
       built.group.scale.set(actor.flip*actor.scale,actor.scale,actor.scale);
-      for(const {holder,part} of built.hinges)holder.rotation.z=partAngle(part,actor.params)*DEG;
+      for(const {holder,part} of (built.hinges??[]))holder.rotation.z=partAngle(part,actor.params)*DEG;
+      if(built.animate)built.animate(actor,state.t);
     }
     renderer.render(world,camera);
   }
@@ -112,5 +157,5 @@ export function createStage(canvas){
   }
   function setScene(next){scene=next;rebuild();}
   function dispose(){renderer.dispose();}
-  return {setScene,setT,resize,dispose,renderer,get scene(){return scene;}};
+  return {setScene,setT,resize,dispose,renderer,setModels,get missingModels(){return [...missingModels];},get scene(){return scene;}};
 }

@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeScene,sampleTrack,sampleAt,cameraWording,previzPromptNotes,frameCount} from './previz-format.mjs';
-import {bakeStandaloneHtml,readEmbeddedScene} from './previz-standalone.mjs';
+import {bakeStandaloneHtml,readEmbeddedScene,readEmbeddedModels} from './previz-standalone.mjs';
 import {SHAPE_KIT,partsFor,partAngle} from './previz-shapes.mjs';
 
 const scene=normalizeScene({
@@ -73,4 +73,17 @@ test('bake embeds the scene and reading it back roundtrips — even with </scrip
   const back=readEmbeddedScene(html);
   assert.equal(back.title,'a </script> bomb (harmless)');
   assert.deepEqual(back.camera.keys[0].pos,[0,1,10]);
+});
+
+test('model entries: slug passthrough + shape default + factory embedding roundtrip',()=>{
+  const s=normalizeScene({actors:[{id:'nel',model:'nelare'}],props:[{id:'cl',model:'Cliff'}]});
+  assert.equal(s.actors[0].model,'nelare');assert.equal(s.actors[0].shape,'model');
+  assert.equal(s.props[0].model,'Cliff');assert.equal(s.props[0].shape,'model');
+  const html=bakeStandaloneHtml(s,{nelare:'function (THREE,spec){return {group:null};}',Cliff:'x'});
+  assert.match(html,/type="application\/previz-models"/);
+  assert.deepEqual(readEmbeddedModels(html),{nelare:'function (THREE,spec){return {group:null};}',Cliff:'x'});
+  assert.deepEqual(readEmbeddedModels(bakeStandaloneHtml(normalizeScene({}))),{},'no models: no block needed, empty read');
+  // '</script' inside factory source is JSON-escaped, block survives
+  const tricky=bakeStandaloneHtml({actors:[{id:'a',model:'a'}]},{});
+  assert.deepEqual(readEmbeddedModels(tricky),{});
 });

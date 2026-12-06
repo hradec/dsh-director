@@ -3,7 +3,7 @@ import {StudioStoreError,isStudioAssetKind,studioStoreConstants} from './studio-
 import {storyStoreFor} from './story-store.mjs';
 import {editingStoreFor,EditingStore} from './editing-store.mjs';
 import {normalizeScene,frameCount} from './previz-format.mjs';
-import {bakeStandaloneHtml,readEmbeddedScene} from './previz-standalone.mjs';
+import {bakeStandaloneHtml,readEmbeddedScene,readEmbeddedModels} from './previz-standalone.mjs';
 import {createPrevizRenderJobs,extractSceneFromMp4} from './previz-render.mjs';
 import {h3ReferenceSet,h3ReferenceText,seedScene} from './previz-h3refs.mjs';
 import {ensureWaveform,readWaveformTile} from './media-waveform.mjs';
@@ -334,6 +334,23 @@ function createNullAgentTasks(){return {async submit(){throw Error('agent tasks 
 const previzDirFor=(store)=>join(store.workspaceRoot??join(store.root,'..'),'previz');
 // Filename identity hygiene only (shot ids from the store already match); no capability limits.
 const slugOf=(v)=>{const s=String(v??'').trim().toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'');if(!s)throw new StudioStoreError('A shot_id is required (letters, digits, dash, underscore).');return s;};
+// Per-asset previz model factories: <workspace>/previz/models/<slug>.model.js — each file
+// holds ONE plain function expression function(THREE,spec){...return {group,animate?}}.
+// The agent authors these via the img2threejs convention (skills/director/references/
+// previz-asset-models.md); bake embeds referenced factories into the single .previz.html.
+const modelFileFor=(store,slug)=>join(previzDirFor(store),'models',`${slug}.model.js`);
+function listPrevizModels(store){
+  const dir=join(previzDirFor(store),'models');let names=[];
+  try{names=readdirSync(dir);}catch{}
+  return names.filter((n)=>n.endsWith('.model.js')).map((n)=>{const file=join(dir,n);
+    return {slug:n.slice(0,-'.model.js'.length),file,mtime:statSync(file).mtime.toISOString(),size:statSync(file).size};}).sort((a,b)=>a.slug.localeCompare(b.slug));
+}
+function readPrevizModel(store,slug){try{return readFileSync(modelFileFor(store,slug),'utf8');}catch{return null;}}
+// Scene entries reference models by their raw string; the registry file is the normalized
+// slug (same normalization as slugOf, without its empty-value throw).
+const modelSlugOf=(v)=>String(v??'').trim().toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'');
+function modelRefsIn(scene){return [...new Set([...(scene.actors??[]),...(scene.props??[])].map((e)=>e.model).filter((m)=>m!=null&&String(m).trim()!=='').map(String))];}
+
 async function listPreviz(store){
   const dir=previzDirFor(store);let names=[];
   try{names=readdirSync(dir);}catch{}
@@ -1002,16 +1019,39 @@ export function createStudioApiHandler({resolveSession,requestRejection,comfyBas
         const shotId=slugOf(url.searchParams.get('shot_id')??'');
         const file=join(previzDirFor(store),`${shotId}.previz.html`);
         if(!existsSync(file)){sendJson(res,404,{detail:'No previz file for that shot yet.'});return;}
-        sendJson(res,200,{shot_id:shotId,file,scene:readEmbeddedScene(readFileSync(file,'utf8'))});return;
+        const html=readFileSync(file,'utf8');
+        sendJson(res,200,{shot_id:shotId,file,scene:readEmbeddedScene(html),models:readEmbeddedModels(html)});return;
       }
       if(path==='/api/previz/scene'&&req.method==='POST'){
         const body=await readJson(req,controller.signal,maxUploadBytes);
         const shotId=slugOf(body.shot_id??'');
         const scene=normalizeScene({...body.scene??{},shot_id:shotId});
         const dir=previzDirFor(store);mkdirSync(dir,{recursive:true});
+        const refs=modelRefsIn(scene);
+        const codeFor=(m)=>readPrevizModel(store,modelSlugOf(m));
+        const missing=refs.filter((m)=>codeFor(m)==null);
+        if(missing.length){sendJson(res,400,{detail:`Unknown previz model slug(s): ${missing.join(', ')} — save the factory first: POST /api/previz/models {slug,code}.`});return;}
+        const models=Object.fromEntries(refs.map((m)=>[m,codeFor(m)]));
         const file=join(dir,`${shotId}.previz.html`);
-        writeFileSync(file,bakeStandaloneHtml(scene));
-        sendJson(res,201,{shot_id:shotId,file,duration_s:scene.duration_s,frames:frameCount(scene)});return;
+        writeFileSync(file,bakeStandaloneHtml(scene,models));
+        sendJson(res,201,{shot_id:shotId,file,duration_s:scene.duration_s,frames:frameCount(scene),models:refs});return;
+      }
+      // Model factory registry: plain files, one function expression each — the human/agent
+      // can also edit them directly on disk; these routes are the same bytes.
+      if(path==='/api/previz/models'&&req.method==='GET'){sendJson(res,200,{models:listPrevizModels(store)});return;}
+      if(path==='/api/previz/models'&&req.method==='POST'){
+        const body=await readJson(req,controller.signal,maxUploadBytes);
+        const slug=slugOf(body.slug??''),code=String(body.code??'');
+        if(!code.trim()){sendJson(res,400,{detail:'Model code is required (a function expression).'});return;}
+        const file=modelFileFor(store,slug);mkdirSync(join(previzDirFor(store),'models'),{recursive:true});
+        writeFileSync(file,code);
+        sendJson(res,201,{slug,file});return;
+      }
+      const previzModelMatch=/^\/api\/previz\/models\/([A-Za-z0-9_-]{1,200})$/.exec(path);
+      if(previzModelMatch&&req.method==='GET'){
+        const code=readPrevizModel(store,previzModelMatch[1]);
+        if(code==null){sendJson(res,404,{detail:'No such previz model.'});return;}
+        sendJson(res,200,{slug:previzModelMatch[1],code});return;
       }
       if(path==='/api/previz/render'&&req.method==='POST'){
         const body=await readJson(req,controller.signal);
@@ -1068,7 +1108,8 @@ export function createStudioApiHandler({resolveSession,requestRejection,comfyBas
         const body=await readJson(req,controller.signal);
         const shotId=slugOf(body.shot_id??'');
         const shot=await store.getShot(shotId);
-        sendJson(res,200,{shot_id:shotId,scene:normalizeScene(seedScene(shot))});return;
+        const slugs=new Set(listPrevizModels(store).map((m)=>m.slug));
+        sendJson(res,200,{shot_id:shotId,scene:normalizeScene(seedScene(shot,slugs))});return;
       }
       if(path==='/api/previz/recover'&&req.method==='POST'){
         const body=await readJson(req,controller.signal);
@@ -1077,9 +1118,15 @@ export function createStudioApiHandler({resolveSession,requestRejection,comfyBas
         const scene=await extractSceneFromMp4(mp4);
         const shotId=slugOf(body.shot_id??scene.shot_id??'');
         const dir=previzDirFor(store);mkdirSync(dir,{recursive:true});
+        // mp4 metadata carries the scene only; factories come back from the on-disk registry.
+        const refs=modelRefsIn(scene);
+        const codeFor=(m)=>readPrevizModel(store,modelSlugOf(m));
+        const missing=refs.filter((m)=>codeFor(m)==null);
+        if(missing.length){sendJson(res,400,{detail:`Recovered scene references missing previz model(s): ${missing.join(', ')} — restore previz/models/<slug>.model.js first.`});return;}
+        const models=Object.fromEntries(refs.map((m)=>[m,codeFor(m)]));
         const file=join(dir,`${shotId}.previz.html`);
-        writeFileSync(file,bakeStandaloneHtml({...scene,shot_id:shotId}));
-        sendJson(res,201,{shot_id:shotId,file,scene});return;
+        writeFileSync(file,bakeStandaloneHtml({...scene,shot_id:shotId},models));
+        sendJson(res,201,{shot_id:shotId,file,scene,models:refs});return;
       }
       if(req.method==='OPTIONS'){res.writeHead(204,{Allow:'GET, HEAD, POST, PATCH, DELETE, OPTIONS'});res.end();return;}
       sendJson(res,404,{detail:'Director Studio API route is not implemented.'});

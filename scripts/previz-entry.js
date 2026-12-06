@@ -11,6 +11,8 @@ function boot(){
   const scene=normalizeScene(JSON.parse(sceneEl.textContent));
   const canvas=document.getElementById('previz-canvas');
   const stage=createStage(canvas);
+  const modelsEl=document.getElementById('previz-models');
+  if(modelsEl)stage.setModels(JSON.parse(modelsEl.textContent));
   stage.setScene(scene);
   stage.resize(scene.width,scene.height);
   let t=0,playing=false,raf=0,last=0;
