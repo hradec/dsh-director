@@ -23,6 +23,7 @@
     "lib/client.js",
     "lib/timeline-engine.js",
     "lib/previz-player.js",
+    "lib/book",
     "skills/director",
     "skills/crew",
     "skills/h3-prompt-writing/SKILL.md",
